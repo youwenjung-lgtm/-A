@@ -90,7 +90,7 @@
             <span id="statusDot" class="inline-block w-2 h-2 rounded-full bg-emerald-400"></span>
             <span id="statusText">已復原</span>
           </div>
-          <div id="moveHint" class="text-sm font-semibold text-white mt-0.5 truncate">已載入你的「打亂實拍」與「正確復原實拍」，可一鍵切換對照步進模擬</div>
+          <div id="moveHint" class="text-sm font-semibold text-white mt-0.5 truncate">拖曳旋轉 3D 方塊，點下方公式一步步跟著轉</div>
         </div>
 
         <button id="btnResetView" class="pointer-events-auto glass hover:bg-slate-800/90 text-xs font-medium px-2.5 py-2 rounded-xl text-slate-200 transition shrink-0">
@@ -600,14 +600,27 @@
 
     let renderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'default' });
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: false,
+        preserveDrawingBuffer: true,
+        powerPreference: 'default'
+      });
+      renderer.setClearColor(0x0b1120, 1);
     } catch (err) {
-      container.innerHTML = '<div class="w-full h-full flex items-center justify-center p-6 text-center text-sm text-rose-300">無法啟動 3D WebGL 畫面，請改用 Chrome / Safari 最新版開啟，或檢查瀏覽器硬體加速設定。</div>';
+      container.innerHTML = '<div class="w-full h-full flex items-center justify-center p-6 text-center text-sm text-rose-300">無法啟動 3D WebGL 畫面，請改用 Safari / Chrome 最新版開啟。</div>';
       throw err;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(initW, initH);
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
     container.appendChild(renderer.domElement);
+    renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      document.getElementById('moveHint').textContent = '3D 畫面暫停，請重新整理頁面';
+    }, false);
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.85));
     const dirLight1 = new THREE.DirectionalLight(0xffffff, 0.65);
@@ -683,34 +696,98 @@
 
     let cubies = [];
     let artMode = true; // kept for fallback
-    const innerMat = new THREE.MeshStandardMaterial({ color: 0x0b1120, roughness: 0.75 });
+    // ULTRA-LIGHTWEIGHT: Only 6 shared textures & 7 materials (instead of 96!) for 100% iOS Safari compatibility
+    const innerMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
     const faceCanvases = {};
+    const faceTextures = {};
+    const faceMaterials = {};
+
+    function ensureFaceResources() {
+      ['U', 'D', 'F', 'B', 'R', 'L'].forEach(f => {
+        const src = getFaceCanvas(f);
+        if (!faceCanvases[f]) {
+          const c = document.createElement('canvas');
+          c.width = 512; c.height = 512;
+          faceCanvases[f] = c;
+          const tex = new THREE.CanvasTexture(c);
+          tex.minFilter = THREE.LinearFilter;
+          tex.magFilter = THREE.LinearFilter;
+          tex.generateMipmaps = false;
+          faceTextures[f] = tex;
+          faceMaterials[f] = new THREE.MeshBasicMaterial({ map: tex });
+        }
+        const ctx = faceCanvases[f].getContext('2d');
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, 512, 512);
+        // Draw each of the 16 tiles with crisp rounded dark seams baked into the single shared atlas
+        for (let row = 0; row < 4; row++) {
+          for (let col = 0; col < 4; col++) {
+            const x = col * 128 + 4, y = row * 128 + 4, w = 120, h = 120, r = 12;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(x + r, y);
+            ctx.arcTo(x + w, y, x + w, y + h, r);
+            ctx.arcTo(x + w, y + h, x, y + h, r);
+            ctx.arcTo(x, y + h, x, y, r);
+            ctx.arcTo(x, y, x + w, y, r);
+            ctx.closePath();
+            ctx.clip();
+            ctx.drawImage(src, col * 128, row * 128, 128, 128, x, y, w, h);
+            ctx.restore();
+          }
+        }
+        faceTextures[f].needsUpdate = true;
+      });
+    }
+
+    // Remap UV of one face of a BoxGeometry so it displays cell (col, row) from the 4x4 atlas
+    function setFaceUV(geom, faceIndex, col, row) {
+      const uv = geom.attributes.uv;
+      const u0 = col * 0.25;
+      const u1 = u0 + 0.25;
+      // Three.js canvas texture has v=1 at top (row=0) and v=0 at bottom (row=3)
+      const v1 = 1 - row * 0.25;
+      const v0 = v1 - 0.25;
+      const base = faceIndex * 4;
+      // BoxGeometry quad vertex order: TL(0), TR(1), BL(2), BR(3)
+      uv.setXY(base + 0, u0, v1);
+      uv.setXY(base + 1, u1, v1);
+      uv.setXY(base + 2, u0, v0);
+      uv.setXY(base + 3, u1, v0);
+      uv.needsUpdate = true;
+    }
 
     function buildCube() {
-      // clear old
-      cubies.forEach(c => cubeGroup.remove(c));
+      cubies.forEach(c => {
+        if (c.geometry) c.geometry.dispose();
+        cubeGroup.remove(c);
+      });
       cubies = [];
       pivotGroup.rotation.set(0, 0, 0);
 
-      ['U', 'D', 'F', 'B', 'R', 'L'].forEach(f => {
-        faceCanvases[f] = getFaceCanvas(f);
-      });
+      ensureFaceResources();
 
-      const geom = new THREE.BoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE);
       for (let gx = 0; gx < N; gx++) {
         for (let gy = 0; gy < N; gy++) {
           for (let gz = 0; gz < N; gz++) {
-            // Skip interior 2x2x2 hidden cubies
             if (gx > 0 && gx < N - 1 && gy > 0 && gy < N - 1 && gz > 0 && gz < N - 1) continue;
 
-            // BoxGeometry material order: +X(R), -X(L), +Y(U), -Y(D), +Z(F), -Z(B)
+            const geom = new THREE.BoxGeometry(CUBIE_SIZE, CUBIE_SIZE, CUBIE_SIZE);
+            // BoxGeometry face order: 0:+X(R), 1:-X(L), 2:+Y(U), 3:-Y(D), 4:+Z(F), 5:-Z(B)
+            if (gx === 3) setFaceUV(geom, 0, 3 - gz, 3 - gy);
+            if (gx === 0) setFaceUV(geom, 1, gz, 3 - gy);
+            if (gy === 3) setFaceUV(geom, 2, gx, gz);
+            if (gy === 0) setFaceUV(geom, 3, gx, 3 - gz);
+            if (gz === 3) setFaceUV(geom, 4, gx, 3 - gy);
+            if (gz === 0) setFaceUV(geom, 5, 3 - gx, 3 - gy);
+
             const mats = [
-              gx === 3 ? new THREE.MeshStandardMaterial({ map: sliceTexture(faceCanvases.R, 3 - gz, 3 - gy), roughness: 0.38 }) : innerMat,
-              gx === 0 ? new THREE.MeshStandardMaterial({ map: sliceTexture(faceCanvases.L, gz, 3 - gy), roughness: 0.38 }) : innerMat,
-              gy === 3 ? new THREE.MeshStandardMaterial({ map: sliceTexture(faceCanvases.U, gx, gz), roughness: 0.38 }) : innerMat,
-              gy === 0 ? new THREE.MeshStandardMaterial({ map: sliceTexture(faceCanvases.D, gx, 3 - gz), roughness: 0.38 }) : innerMat,
-              gz === 3 ? new THREE.MeshStandardMaterial({ map: sliceTexture(faceCanvases.F, gx, 3 - gy), roughness: 0.38 }) : innerMat,
-              gz === 0 ? new THREE.MeshStandardMaterial({ map: sliceTexture(faceCanvases.B, 3 - gx, 3 - gy), roughness: 0.38 }) : innerMat,
+              gx === 3 ? faceMaterials.R : innerMat,
+              gx === 0 ? faceMaterials.L : innerMat,
+              gy === 3 ? faceMaterials.U : innerMat,
+              gy === 0 ? faceMaterials.D : innerMat,
+              gz === 3 ? faceMaterials.F : innerMat,
+              gz === 0 ? faceMaterials.B : innerMat,
             ];
 
             const mesh = new THREE.Mesh(geom, mats);
@@ -890,17 +967,7 @@
       renderer.render(scene, camera);
     }
     function refreshTexturesInPlace() {
-      ['U', 'D', 'F', 'B', 'R', 'L'].forEach(f => { faceCanvases[f] = getFaceCanvas(f); });
-      cubies.forEach(c => {
-        const { initX: gx, initY: gy, initZ: gz } = c.userData;
-        const m = c.material;
-        if (gx === 3) { m[0].map.dispose(); m[0].map = sliceTexture(faceCanvases.R, 3 - gz, 3 - gy); m[0].needsUpdate = true; }
-        if (gx === 0) { m[1].map.dispose(); m[1].map = sliceTexture(faceCanvases.L, gz, 3 - gy); m[1].needsUpdate = true; }
-        if (gy === 3) { m[2].map.dispose(); m[2].map = sliceTexture(faceCanvases.U, gx, gz); m[2].needsUpdate = true; }
-        if (gy === 0) { m[3].map.dispose(); m[3].map = sliceTexture(faceCanvases.D, gx, 3 - gz); m[3].needsUpdate = true; }
-        if (gz === 3) { m[4].map.dispose(); m[4].map = sliceTexture(faceCanvases.F, gx, 3 - gy); m[4].needsUpdate = true; }
-        if (gz === 0) { m[5].map.dispose(); m[5].map = sliceTexture(faceCanvases.B, 3 - gx, 3 - gy); m[5].needsUpdate = true; }
-      });
+      ensureFaceResources();
     }
 
     buildCube();
