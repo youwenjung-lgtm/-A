@@ -43,11 +43,12 @@
     .scroll-thin::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.3); border-radius: 999px; }
     .scroll-thin::-webkit-scrollbar-track { background: transparent; }
     @media (max-width: 1023px) {
-      .cube-canvas-wrap { height: 46vh; min-height: 300px; }
+      .cube-canvas-wrap { width: 100%; height: 48vh; min-height: 320px; flex: none; }
     }
     @media (min-width: 1024px) {
-      .cube-canvas-wrap { height: calc(100vh - 64px); }
+      .cube-canvas-wrap { height: calc(100vh - 64px); flex: 1 1 0%; }
     }
+    #threeContainer canvas { display: block; width: 100% !important; height: 100% !important; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
@@ -79,7 +80,7 @@
   <!-- Main Workspace -->
   <main class="flex-1 flex flex-col lg:flex-row overflow-hidden">
     <!-- Left / Top: 3D Cube Viewport -->
-    <section class="cube-canvas-wrap flex-1 relative overflow-hidden">
+    <section class="cube-canvas-wrap relative overflow-hidden">
       <div id="threeContainer" class="w-full h-full"></div>
 
       <!-- Current Move Overlay -->
@@ -588,14 +589,24 @@
     // 2. Three.js Scene Setup
     // =========================================================================
     const container = document.getElementById('threeContainer');
+    const initW = Math.max(container.clientWidth || window.innerWidth, 300);
+    const initH = Math.max(container.clientHeight || Math.round(window.innerHeight * 0.48), 300);
+    const initAspect = initW / initH;
+    const defaultDistForAspect = (asp) => asp < 1 ? Math.min(18, 12.2 / Math.max(asp, 0.6)) : 11.8;
+
     const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(38, initAspect, 0.1, 100);
+    let camYaw = 0.62, camPitch = 0.46, camDist = defaultDistForAspect(initAspect);
 
-    const camera = new THREE.PerspectiveCamera(38, container.clientWidth / container.clientHeight, 0.1, 100);
-    let camYaw = 0.62, camPitch = 0.48, camDist = 9.8;
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'default' });
+    } catch (err) {
+      container.innerHTML = '<div class="w-full h-full flex items-center justify-center p-6 text-center text-sm text-rose-300">無法啟動 3D WebGL 畫面，請改用 Chrome / Safari 最新版開啟，或檢查瀏覽器硬體加速設定。</div>';
+      throw err;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setSize(initW, initH);
     container.appendChild(renderer.domElement);
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.85));
@@ -642,14 +653,22 @@
     }, { passive: false });
 
     function handleResize() {
-      const w = container.clientWidth, h = container.clientHeight;
-      if (w > 0 && h > 0) {
+      const w = Math.max(container.clientWidth, 1), h = Math.max(container.clientHeight, 1);
+      if (w > 10 && h > 10) {
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
       }
     }
     window.addEventListener('resize', handleResize);
+    window.addEventListener('load', () => {
+      handleResize();
+      camDist = defaultDistForAspect(camera.aspect);
+      updateCamera();
+    });
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(handleResize).observe(container);
+    }
 
     // =========================================================================
     // 3. 4×4 Cube Construction & Exact Grid Move Engine
@@ -1138,7 +1157,7 @@
     });
 
     document.getElementById('btnResetView').addEventListener('click', () => {
-      camYaw = 0.62; camPitch = 0.48; camDist = 9.8;
+      camYaw = 0.62; camPitch = 0.46; camDist = defaultDistForAspect(camera.aspect);
       updateCamera();
     });
 
