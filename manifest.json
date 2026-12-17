@@ -1,0 +1,25 @@
+{
+  "name": "4×4 梵谷魔術方塊模擬器",
+  "short_name": "4×4 梵谷方塊",
+  "description": "可互動的 4×4 梵谷魔術方塊 3D 實拍與步進模擬器",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b1120",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
